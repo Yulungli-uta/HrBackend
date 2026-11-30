@@ -19,8 +19,11 @@ public class PermissionsRepository : ServiceAwareEfRepository<Permissions, int>,
 
     public async Task<IEnumerable<Permissions>> GetByImmediateBossId(int immediateBossId, CancellationToken ct)
     {
+        // Pantalla de aprobacion: trae medicos y no medicos, y tambien de tipos ya inactivos (un permiso pendiente de un tipo
+        // inactivado despues debe poder seguir aprobandose o rechazandose). La autorizacion por tipo la valida el servicio.
         return await _db.Set<Permissions>()
-                .Include(v => v.Employee) // Incluir la relación con Employee
+                .Include(v => v.Employee)
+                .Include(v => v.PermissionType)
                 .Where(v => v.Employee.ImmediateBossId == immediateBossId)
                 .ToListAsync(ct);
     }

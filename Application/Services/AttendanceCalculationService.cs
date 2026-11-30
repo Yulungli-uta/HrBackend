@@ -6,15 +6,21 @@ namespace WsUtaSystem.Application.Services;
 
 public class AttendanceCalculationService : IAttendanceCalculationService
 {
+    /// <summary>Espera máxima del candado de asistencia: otro reproceso suele durar segundos; la tarea de las 07:00, unos 6.</summary>
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(20);
+
     private readonly WsUtaSystem.Data.AppDbContext _db;
     private readonly ILogger<AttendanceCalculationService> _logger;
+    private readonly IAttendanceProcessingLock _lock;
 
     public AttendanceCalculationService(
         WsUtaSystem.Data.AppDbContext db,
-        ILogger<AttendanceCalculationService> logger)
+        ILogger<AttendanceCalculationService> logger,
+        IAttendanceProcessingLock attendanceLock)
     {
         _db = db;
         _logger = logger;
+        _lock = attendanceLock ?? throw new ArgumentNullException(nameof(attendanceLock));
     }
 
     public async Task ProcessAttendanceRunRangeAsync(
@@ -28,6 +34,9 @@ public class AttendanceCalculationService : IAttendanceCalculationService
             fromDate,
             toDate,
             employeeId);
+
+        // Candado único: los procedimientos del cruce no son seguros ante ejecuciones simultáneas sobre el mismo día.
+        await using var attendanceLock = await _lock.AcquireAsync(LockTimeout, ct);
 
         var connection = _db.Database.GetDbConnection();
         await using var command = connection.CreateCommand();
@@ -61,6 +70,8 @@ public class AttendanceCalculationService : IAttendanceCalculationService
             "Processing attendance pipeline for date {WorkDate:yyyy-MM-dd} employeeId={EmployeeId}",
             workDate,
             employeeId);
+
+        await using var attendanceLock = await _lock.AcquireAsync(LockTimeout, ct);
 
         var connection = _db.Database.GetDbConnection();
         await using var command = connection.CreateCommand();

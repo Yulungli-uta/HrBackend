@@ -1,4 +1,4 @@
-using Dapper;
+﻿using Dapper;
 using Microsoft.Data.SqlClient;
 using System.Data;
 using WsUtaSystem.Application.Interfaces.Services;
@@ -58,5 +58,23 @@ public class JobExecutionLogService : IJobExecutionLogService
             cancellationToken: ct);
 
         await connection.ExecuteAsync(command);
+    }
+
+    /// <inheritdoc/>
+    public async Task SetDetailsAsync(long logId, string? resultSummary, int? triggeredBy, CancellationToken ct = default)
+    {
+        using var connection = new SqlConnection(_connectionString);
+        await connection.ExecuteAsync(new CommandDefinition(
+            "UPDATE HR.tbl_JobExecutionLog SET ResultSummary = LEFT(@ResultSummary, 500), TriggeredBy = @TriggeredBy WHERE JobLogID = @LogID;",
+            new { LogID = logId, ResultSummary = resultSummary, TriggeredBy = triggeredBy }, cancellationToken: ct));
+    }
+
+    /// <inheritdoc/>
+    public async Task DiscardAsync(long logId, CancellationToken ct = default)
+    {
+        using var connection = new SqlConnection(_connectionString);
+        await connection.ExecuteAsync(new CommandDefinition(
+            "DELETE FROM HR.tbl_JobExecutionLog WHERE JobLogID = @LogID AND Status = 'Started';",
+            new { LogID = logId }, cancellationToken: ct));
     }
 }

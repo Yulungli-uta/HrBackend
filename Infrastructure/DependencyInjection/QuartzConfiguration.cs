@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Configuration;
+﻿using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Quartz;
 using WsUtaSystem.Infrastructure.Jobs;
@@ -22,6 +22,9 @@ public static class QuartzConfiguration
         services.AddQuartz(q =>
         {
             q.UseMicrosoftDependencyInjectionJobFactory();
+
+            // Resumen de la última ejecución y aviso por correo para todas las tareas (sin tocar cada clase de trabajo).
+            q.AddJobListener<ScheduledJobRunListener>();
 
             var timeZone = configuration["Time:ZoneId"] ?? "America/Guayaquil";
 
@@ -106,9 +109,62 @@ public static class QuartzConfiguration
                     .InTimeZone(TimeZoneInfo.FindSystemTimeZoneById(timeZone)))
                 .WithDescription("Pasa planes de vacaciones masivas de Planificado a En Ejecución (con descuento de saldo) y de En Ejecución a Finalizado, según fecha")
                 .UsingJobData("TimeZone", timeZone));
+
+            // 6. Reproceso de asistencia por cambios tardíos en permisos/vacaciones - cada 5 minutos
+            // Con ATT_REPROCESS_MODE = OFF (valor inicial) solo informa los pendientes; con ON reprocesa solo el empleado y
+            // las fechas afectadas, bajo el candado único de asistencia (no choca con el cruce de las 07:00).
+            var attendanceReprocessKey = new JobKey("AttendanceReprocessJob");
+            q.AddJob<AttendanceReprocessJob>(opts => opts.WithIdentity(attendanceReprocessKey));
+            q.AddTrigger(opts => opts
+                .ForJob(attendanceReprocessKey)
+                .WithIdentity("AttendanceReprocessTrigger")
+                .WithCronSchedule("0 0/5 * * * ?", x => x
+                    .InTimeZone(TimeZoneInfo.FindSystemTimeZoneById(timeZone)))
+                .WithDescription("Reprocesa la asistencia de permisos/vacaciones aprobados, editados, rechazados o cancelados después del cálculo")
+                .UsingJobData("TimeZone", timeZone));
+
+            // Tareas NUEVAS: cualquier clase de trabajo marcada con [ScheduledJob] que no esté registrada arriba se registra sola (durable, sin horario).
+            // No corre hasta que se le crea su fila en HR.tbl_ScheduledJobs desde la pantalla de tareas.
+            var manuallyRegistered = new HashSet<Type>
+            {
+                typeof(DailyAttendanceCalculationJob), typeof(DailyContractExpirationJob), typeof(DailyStudentEnrollmentSyncJob),
+                typeof(DinardapSenescytSyncJob), typeof(PublicationSyncJob), typeof(DailyAccrueVacationBalance),
+                typeof(DailyMassVacationPlanTransitionJob), typeof(AttendanceReprocessJob), typeof(AttendanceReconciliationJob),
+                typeof(OccupationalMedicalSyncJob)
+            };
+            foreach (var (jobType, attribute) in ScheduledJobDiscovery.All)
+            {
+                if (manuallyRegistered.Contains(jobType)) continue;
+                q.AddJob(jobType, new JobKey(attribute.Key), opts => opts.StoreDurably());
+            }
+
+            // Conciliación mensual de asistencia (día 1, 03:00): solo informe, no corrige.
+            var attendanceReconcileKey = new JobKey("AttendanceReconciliationJob");
+            q.AddJob<AttendanceReconciliationJob>(opts => opts.WithIdentity(attendanceReconcileKey));
+            q.AddTrigger(opts => opts
+                .ForJob(attendanceReconcileKey)
+                .WithIdentity("AttendanceReconciliationTrigger")
+                .WithCronSchedule("0 0 3 1 * ?", x => x
+                    .InTimeZone(TimeZoneInfo.FindSystemTimeZoneById(timeZone)))
+                .WithDescription("Concilia la asistencia contra permisos y vacaciones (solo informe)")
+                .UsingJobData("TimeZone", timeZone));
+
+            // Sincronización del médico ocupacional: minutos 15 y 45 de 06:00 a 19:59. Con OCC_MED_SYNC_MODE <> ON solo informa (modo sombra).
+            var occMedKey = new JobKey("OccupationalMedicalSyncJob");
+            q.AddJob<OccupationalMedicalSyncJob>(opts => opts.WithIdentity(occMedKey));
+            q.AddTrigger(opts => opts
+                .ForJob(occMedKey)
+                .WithIdentity("OccupationalMedicalSyncTrigger")
+                .WithCronSchedule("0 15,45 6-19 * * ?", x => x
+                    .InTimeZone(TimeZoneInfo.FindSystemTimeZoneById(timeZone)))
+                .WithDescription("Crea permisos de HR desde solicitudes del médico ocupacional totalmente aprobadas")
+                .UsingJobData("TimeZone", timeZone));
         });
 
         services.AddQuartzHostedService(q => q.WaitForJobsToComplete = true);
+
+        // Alinea el programador con HR.tbl_ScheduledJobs cada minuto (cron y activa/inactiva editables en caliente).
+        services.AddHostedService<ScheduledJobsSyncService>();
 
         return services;
     }

@@ -1,4 +1,4 @@
-using AutoMapper;
+﻿using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
 using WsUtaSystem.Application.Common.Interfaces;
 using WsUtaSystem.Application.DTOs.Common;
@@ -136,7 +136,7 @@ public class PermissionsController : ControllerBase
         return e is null ? NotFound() : Ok(_mapper.Map<List<PermissionsDto>>(e));
     }
 
-    /// <summary>Obtiene permisos por ID del jefe inmediato.</summary>
+    /// <summary>Obtiene los permisos (médicos y no médicos) del equipo del jefe inmediato, para la pantalla de aprobación.</summary>
     [HttpGet("bossId/{employeeId:int}")]
     [RequirePermission("PERMISSIONS_LICENSES.READ")]
     public async Task<IActionResult> GetByImmediateBossId([FromRoute] int employeeId, CancellationToken ct)
@@ -144,8 +144,7 @@ public class PermissionsController : ControllerBase
         if (_currentUser.EmployeeId != employeeId && !ElevatedRoles.Any(User.IsInRole))
             return Forbid403("No puede consultar el equipo de otro jefe.");
 
-        //var e = await _svc.GetByImmediateBossId(employeeId, ct);
-        var e = await _svc.GetByImmediateBossIdNonMedical(employeeId, ct);
+        var e = await _svc.GetByImmediateBossId(employeeId, ct);
         return e is null ? NotFound() : Ok(_mapper.Map<List<PermissionsDto>>(e));
     }
 

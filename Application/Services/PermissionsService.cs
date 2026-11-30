@@ -32,6 +32,8 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
     private readonly ILogger<PermissionsService> _logger;
 
     private readonly IAppClock _clock;
+    private readonly IAttendanceReprocessService _attendanceReprocess;
+    private readonly IOccupationalMedicalSyncService _occMed;
 
     public PermissionsService(
         IPermissionsRepository repo,
@@ -44,9 +46,13 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
         IHttpContextAccessor httpContextAccessor,
         IConfiguration configuration,
         ILogger<PermissionsService> logger,
-        IAppClock clock) : base(repo)
+        IAppClock clock,
+        IAttendanceReprocessService attendanceReprocess,
+        IOccupationalMedicalSyncService occMed) : base(repo)
     {
+        _occMed = occMed ?? throw new ArgumentNullException(nameof(occMed));
         _clock = clock;
+        _attendanceReprocess = attendanceReprocess ?? throw new ArgumentNullException(nameof(attendanceReprocess));
         _repository = repo ?? throw new ArgumentNullException(nameof(repo));
         _balanceAdjustment = balanceAdjustment ?? throw new ArgumentNullException(nameof(balanceAdjustment));
         _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -247,10 +253,26 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
         return days;
     }
 
+    /// <summary>
+    /// Los permisos de médico ocupacional nacen solo de la sincronización con el sistema del médico: no se crean a mano
+    /// y los vinculados no se editan, aprueban, rechazan ni borran desde HR (409).
+    /// </summary>
+    private async Task EnsureNotOccupationalMedicalAsync(int? permissionId, int permissionTypeId, CancellationToken ct)
+    {
+        var typeParam = (await _db.Set<Parameters>().AsNoTracking()
+            .Where(p => p.Name == "OCC_MED_PERMISSION_TYPE_ID" && p.IsActive).Select(p => p.Pvalues).FirstOrDefaultAsync(ct));
+        var occTypeId = int.TryParse(typeParam, out var t) ? t : 8;
+        if (permissionId is null && permissionTypeId == occTypeId)
+            throw new BusinessRuleException("El permiso de médico ocupacional se genera automáticamente desde el sistema del médico ocupacional; no se puede crear manualmente.");
+        if (permissionId is not null && await _occMed.IsLinkedPermissionAsync(permissionId.Value, ct))
+            throw new BusinessRuleException("Este permiso proviene del sistema del médico ocupacional y no se puede editar, aprobar, rechazar ni eliminar desde RRHH.");
+    }
+
     public async Task<Permissions> CreateWithBalanceCheckAsync(Permissions entity, CancellationToken ct)
     {
         //_logger.LogInformation("**************** accede a CreateWithBalanceCheckAsync");
         if (entity is null) throw new ArgumentNullException(nameof(entity));
+        await EnsureNotOccupationalMedicalAsync(null, entity.PermissionTypeId, ct);
         ValidateDates(entity);
 
         // Si la solicitud no trae los minutos (nulo o 0) se calculan: antes se guardaba 0 y la reserva de saldo
@@ -314,6 +336,7 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
     public async Task<Permissions> UpdateBalanceAffectAsync(int id, Permissions entity, CancellationToken ct)
     {
         if (entity is null) throw new ArgumentNullException(nameof(entity));
+        await EnsureNotOccupationalMedicalAsync(id, entity.PermissionTypeId, ct);
         ValidateDates(entity);
 
         var strategy = _db.Database.CreateExecutionStrategy();
@@ -691,7 +714,13 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
     /// </summary>
     public async Task DeleteWithBalanceReleaseAsync(int id, CancellationToken ct)
     {
+        await EnsureNotOccupationalMedicalAsync(id, 0, ct);
         var strategy = _db.Database.CreateExecutionStrategy();
+
+        // Un permiso borrado no deja registro que marcar como pendiente: se guarda lo necesario para reprocesar sus días después.
+        int deletedEmployeeId = 0;
+        DateTime deletedStart = default, deletedEnd = default;
+        var deletedWasApproved = false;
 
         await strategy.ExecuteAsync(async () =>
         {
@@ -699,6 +728,11 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
 
             var current = await _repository.GetByIdAsync(id, ct)
                 ?? throw new KeyNotFoundException($"Permissions con id={id} no existe.");
+
+            deletedEmployeeId = current.EmployeeId;
+            deletedStart = current.StartDate;
+            deletedEnd = current.EndDate;
+            deletedWasApproved = string.Equals(current.Status?.Trim(), "Approved", StringComparison.OrdinalIgnoreCase);
 
             if (current.ChargedToVacation)
             {
@@ -717,5 +751,19 @@ public class PermissionsService : Service<Permissions, int>, IPermissionsService
 
             await tx.CommitAsync(ct);
         });
+
+        // Solo un permiso aprobado tenía efecto en la asistencia. Un fallo aquí nunca debe deshacer el borrado:
+        // la reconciliación mensual atrapa cualquier efecto huérfano que quede.
+        if (deletedWasApproved)
+        {
+            try
+            {
+                await _attendanceReprocess.ReprocessRangeAsync(deletedEmployeeId, deletedStart, deletedEnd, $"Permiso {id} borrado", ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "PERM DELETE => no se pudo reprocesar la asistencia del permiso {PermissionId} borrado (EmployeeId={EmployeeId}).", id, deletedEmployeeId);
+            }
+        }
     }
 }

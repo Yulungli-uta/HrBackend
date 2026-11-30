@@ -1,5 +1,6 @@
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Mvc;
 using Quartz;
+using WsUtaSystem.Application.DTOs.ScheduledJobs;
 using WsUtaSystem.Application.Interfaces.Services;
 using WsUtaSystem.Application.Interfaces.Services.Academic;
 using WsUtaSystem.Infrastructure.Security;
@@ -19,22 +20,129 @@ public class ScheduledJobsController : ControllerBase
     private readonly IEmployeeProvisioningClient _provisioningClient;
     private readonly IEducationLevelSyncService _educationLevelSync;
     private readonly ILogger<ScheduledJobsController> _logger;
-    private readonly ISchedulerFactory _schedulerFactory;
+    private readonly ISchedulerFactory? _schedulerFactory;
+    private readonly IAttendanceReprocessService _attendanceReprocess;
+    private readonly IOccupationalMedicalSyncService _occMedSync;
+    private readonly IScheduledJobsCatalogService _catalog;
 
     public ScheduledJobsController(
-        ISchedulerFactory schedulerFactory,
+        IAttendanceReprocessService attendanceReprocess,
+        IOccupationalMedicalSyncService occMedSync,
+        IScheduledJobsCatalogService catalog,
         IContractExpirationService contractExpiration,
         IStudentEnrollmentSyncService studentSync,
         IEmployeeProvisioningClient provisioningClient,
         IEducationLevelSyncService educationLevelSync,
-        ILogger<ScheduledJobsController> logger)
+        ILogger<ScheduledJobsController> logger,
+        ISchedulerFactory? schedulerFactory = null)
     {
         _contractExpiration  = contractExpiration  ?? throw new ArgumentNullException(nameof(contractExpiration));
         _studentSync         = studentSync         ?? throw new ArgumentNullException(nameof(studentSync));
         _provisioningClient  = provisioningClient  ?? throw new ArgumentNullException(nameof(provisioningClient));
         _educationLevelSync  = educationLevelSync  ?? throw new ArgumentNullException(nameof(educationLevelSync));
         _logger              = logger              ?? throw new ArgumentNullException(nameof(logger));
-        _schedulerFactory    = schedulerFactory    ?? throw new ArgumentNullException(nameof(schedulerFactory));
+        _schedulerFactory    = schedulerFactory;
+        _attendanceReprocess = attendanceReprocess ?? throw new ArgumentNullException(nameof(attendanceReprocess));
+        _occMedSync          = occMedSync          ?? throw new ArgumentNullException(nameof(occMedSync));
+        _catalog             = catalog             ?? throw new ArgumentNullException(nameof(catalog));
+    }
+
+    /// <summary>Catálogo de tareas programadas: configuración, modo, próxima y última ejecución, y si se pueden ejecutar manualmente.</summary>
+    [HttpGet]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<IReadOnlyList<ScheduledJobInfoDto>>> GetJobs(CancellationToken ct) =>
+        Ok(await _catalog.GetJobsAsync(ct));
+
+    /// <summary>Tareas que existen en el código y aún no están configuradas (disponibles para «Nueva tarea»).</summary>
+    [HttpGet("available")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<IReadOnlyList<ScheduledJobDefinitionDto>>> GetAvailable(CancellationToken ct) =>
+        Ok(await _catalog.GetAvailableAsync(ct));
+
+    /// <summary>Da de alta una tarea disponible en el código, con su horario y estado. Queda historial.</summary>
+    [HttpPost]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<ScheduledJobInfoDto>> CreateJob([FromBody] ScheduledJobCreateDto dto, CancellationToken ct) =>
+        Ok(await _catalog.CreateAsync(dto, ct));
+
+    /// <summary>Modifica en caliente el horario (cron), activa/inactiva y el aviso por correo de una tarea. Queda historial del cambio.</summary>
+    [HttpPut("{jobKey}")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<ScheduledJobInfoDto>> UpdateJob([FromRoute] string jobKey, [FromBody] ScheduledJobUpdateDto dto, CancellationToken ct) =>
+        Ok(await _catalog.UpdateAsync(jobKey, dto, ct));
+
+    /// <summary>Ejecuciones registradas de una tarea (paginado, más recientes primero).</summary>
+    [HttpGet("{jobKey}/executions")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<PagedResultDto<ScheduledJobExecutionDto>>> GetExecutions(
+        [FromRoute] string jobKey, [FromQuery] string? status = null, [FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
+        Ok(await _catalog.GetExecutionsAsync(jobKey, status, from, to, page, pageSize, ct));
+
+    /// <summary>Historial de cambios de configuración de una tarea (paginado).</summary>
+    [HttpGet("{jobKey}/history")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<PagedResultDto<ScheduledJobHistoryDto>>> GetHistory(
+        [FromRoute] string jobKey, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
+        Ok(await _catalog.GetHistoryAsync(jobKey, page, pageSize, ct));
+
+    /// <summary>Valida un cron y devuelve sus próximas 5 ejecuciones.</summary>
+    [HttpGet("cron-preview")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public ActionResult<CronPreviewDto> PreviewCron([FromQuery] string expression) => Ok(_catalog.PreviewCron(expression ?? "", 5));
+
+    /// <summary>
+    /// Ejecuta de inmediato un trabajo del catálogo (por su clave). Solo acepta claves del catálogo; el resultado queda en
+    /// HR.tbl_JobExecutionLog. Con el modo OFF los trabajos de reproceso y sincronización médica no escriben datos.
+    /// </summary>
+    [HttpPost("{jobKey}/run")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<ActionResult<ScheduledJobRunResultDto>> RunJob([FromRoute] string jobKey, CancellationToken ct)
+    {
+        _logger.LogInformation("Ejecución manual del trabajo {Job}. Usuario={User}", jobKey, User.Identity?.Name ?? "desconocido");
+        return Accepted(await _catalog.RunAsync(jobKey, ct));
+    }
+
+    /// <summary>
+    /// Ejecuta una pasada de la sincronización del médico ocupacional. Con OCC_MED_SYNC_MODE distinto de ON (modo sombra) no escribe
+    /// nada y devuelve lo que haría con el impacto en ausencias; con ON crea/actualiza los permisos vinculados.
+    /// </summary>
+    [HttpPost("occupational-medical-sync/run")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<IActionResult> RunOccupationalMedicalSync(CancellationToken ct)
+    {
+        _logger.LogInformation("Ejecución manual de la sincronización médico ocupacional. Usuario={User}", User.Identity?.Name ?? "desconocido");
+        return Ok(await _occMedSync.RunAsync(ct));
+    }
+
+    /// <summary>
+    /// Permisos y vacaciones cuyo efecto en la asistencia está pendiente de procesar (aprobados, editados, rechazados o
+    /// cancelados después de que el cruce de picadas calculó esos días). Muestra el modo vigente (ATT_REPROCESS_MODE),
+    /// el total y los primeros registros; no modifica nada.
+    /// </summary>
+    [HttpGet("attendance-reprocess/pending")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<IActionResult> GetAttendanceReprocessPending([FromQuery] int limit = 100, CancellationToken ct = default)
+    {
+        var (mode, count, items) = await _attendanceReprocess.GetPendingPreviewAsync(limit, ct);
+        return Ok(new { mode, pendingCount = count, items });
+    }
+
+    /// <summary>
+    /// Dispara de inmediato el reproceso de asistencia pendiente (no espera al ciclo de 5 minutos). Con ATT_REPROCESS_MODE = OFF
+    /// solo informa; con ON reprocesa. El resultado queda en el registro de ejecución de trabajos.
+    /// </summary>
+    [HttpPost("attendance-reprocess/run")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<IActionResult> RunAttendanceReprocess(CancellationToken ct)
+    {
+        _logger.LogInformation("Ejecución manual del reproceso de asistencia. Usuario={User}", User.Identity?.Name ?? "desconocido");
+
+        if (_schedulerFactory is null)
+            throw new InvalidOperationException("Los trabajos programados no están habilitados en este entorno (Quartz:EnableJobs).");
+        var scheduler = await _schedulerFactory.GetScheduler(ct);
+        await scheduler.TriggerJob(new JobKey("AttendanceReprocessJob"), ct);
+        return Accepted(new { success = true, message = "El reproceso de asistencia se inició en segundo plano." });
     }
 
     /// <summary>
@@ -47,6 +155,8 @@ public class ScheduledJobsController : ControllerBase
     {
         _logger.LogInformation("Ejecución manual de la sincronización masiva de publicaciones. Usuario={User}", User.Identity?.Name ?? "desconocido");
 
+        if (_schedulerFactory is null)
+            throw new InvalidOperationException("Los trabajos programados no están habilitados en este entorno (Quartz:EnableJobs).");
         var scheduler = await _schedulerFactory.GetScheduler(ct);
         await scheduler.TriggerJob(new JobKey("PublicationSyncJob"), ct);
         return Accepted(new { success = true, message = "La sincronización masiva de publicaciones se inició en segundo plano." });

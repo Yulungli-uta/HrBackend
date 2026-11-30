@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Logging;
 using Quartz;
 using System.Diagnostics;
 using WsUtaSystem.Application.Interfaces.Services;
@@ -9,6 +9,12 @@ public abstract class BaseJob : IJob
 {
     protected ILogger Logger { get; }
     protected IJobExecutionLogService JobExecutionLogService { get; }
+
+    /// <summary>Resumen corto del resultado de la ejecución (se guarda en el log y se muestra en la pantalla de tareas).</summary>
+    protected string? ResultSummary { get; set; }
+
+    /// <summary>true si la pasada no tuvo nada que hacer: en ejecuciones programadas no se deja registro en el log.</summary>
+    protected bool NoWorkDone { get; set; }
 
     protected BaseJob(ILogger logger, IJobExecutionLogService jobExecutionLogService)
     {
@@ -33,6 +39,9 @@ public abstract class BaseJob : IJob
         var runId = Guid.NewGuid().ToString("N");
         var sw = Stopwatch.StartNew();
         var jobName = context.JobDetail.Key.ToString();
+        var map = context.MergedJobDataMap;
+        var source = map.ContainsKey("Source") ? map.GetString("Source") ?? "Quartz" : "Quartz";
+        int? triggeredBy = map.ContainsKey("TriggeredBy") ? map.GetInt("TriggeredBy") : null;
 
         Logger.LogInformation(
             "JOB_START runId={RunId} jobKey={JobKey} triggerKey={TriggerKey} fireInstanceId={FireInstanceId} scheduledUtc={ScheduledUtc} firedUtc={FiredUtc}",
@@ -48,7 +57,7 @@ public abstract class BaseJob : IJob
         long? logId = null;
         try
         {
-            logId = await JobExecutionLogService.StartAsync(jobName, "Quartz", context.CancellationToken);
+            logId = await JobExecutionLogService.StartAsync(jobName, source, context.CancellationToken);
         }
         catch (Exception logEx)
         {
@@ -67,11 +76,20 @@ public abstract class BaseJob : IJob
                 sw.ElapsedMilliseconds
             );
 
+            context.Put("NoWorkDone", NoWorkDone);
             if (logId.HasValue)
             {
                 try
                 {
-                    await JobExecutionLogService.FinishAsync(logId.Value, "Success", null, context.CancellationToken);
+                    if (NoWorkDone && source == "Quartz")
+                    {
+                        await JobExecutionLogService.DiscardAsync(logId.Value, context.CancellationToken);
+                    }
+                    else
+                    {
+                        await JobExecutionLogService.FinishAsync(logId.Value, "Success", null, context.CancellationToken);
+                        await JobExecutionLogService.SetDetailsAsync(logId.Value, ResultSummary, triggeredBy, context.CancellationToken);
+                    }
                 }
                 catch (Exception logEx)
                 {
@@ -95,6 +113,7 @@ public abstract class BaseJob : IJob
                 try
                 {
                     await JobExecutionLogService.FinishAsync(logId.Value, "Failed", ex.Message, context.CancellationToken);
+                    await JobExecutionLogService.SetDetailsAsync(logId.Value, ResultSummary, triggeredBy, context.CancellationToken);
                 }
                 catch (Exception logEx)
                 {

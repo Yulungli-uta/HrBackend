@@ -910,6 +910,16 @@ public static class ServiceCollectionExtensions
 
         // ── Módulo: Procedimientos Almacenados ────────────────────────────────
         services.AddScoped<IAttendanceCalculationService, AttendanceCalculationService>();
+        // Candado único de asistencia + reproceso por cambios tardíos en permisos/vacaciones (marcador HR.*.AttendanceProcessed)
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IAttendanceProcessingLock, WsUtaSystem.Infrastructure.Services.AttendanceProcessingLock>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Repositories.IAttendanceReprocessRepository, WsUtaSystem.Infrastructure.Repositories.AttendanceReprocessRepository>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IAttendanceReprocessService, WsUtaSystem.Application.Services.AttendanceReprocessService>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Repositories.IOccupationalMedicalRepository, WsUtaSystem.Infrastructure.Repositories.OccupationalMedicalRepository>();
+        services.AddSingleton<WsUtaSystem.Application.Interfaces.Services.IScheduledJobDefinitionProvider, WsUtaSystem.Infrastructure.Jobs.AttributeScheduledJobDefinitionProvider>();
+        services.AddSingleton<WsUtaSystem.Application.Interfaces.Repositories.IScheduledJobsRepository, WsUtaSystem.Infrastructure.Repositories.ScheduledJobsRepository>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IScheduledJobsCatalogService, WsUtaSystem.Infrastructure.Services.ScheduledJobsCatalogService>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IAttendanceReconciliationService, WsUtaSystem.Application.Services.AttendanceReconciliationService>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IOccupationalMedicalSyncService, WsUtaSystem.Application.Services.OccupationalMedicalSyncService>();
         services.AddScoped<IJustificationsService, JustificationsService>();
         services.AddScoped<IRecoveryService, RecoveryService>();
         services.AddScoped<IOvertimePriceService, OvertimePriceService>();
