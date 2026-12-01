@@ -22,14 +22,17 @@ public sealed class OccupationalMedicalSyncService : IOccupationalMedicalSyncSer
     private readonly IOccupationalMedicalRepository _repository;
     private readonly IParametersRepository _parameters;
     private readonly IAppClock _clock;
+    private readonly IAttendanceReprocessService _attendanceReprocess;
     private readonly ILogger<OccupationalMedicalSyncService> _logger;
 
     public OccupationalMedicalSyncService(
         IOccupationalMedicalRepository repository,
         IParametersRepository parameters,
         IAppClock clock,
+        IAttendanceReprocessService attendanceReprocess,
         ILogger<OccupationalMedicalSyncService> logger)
     {
+        _attendanceReprocess = attendanceReprocess ?? throw new ArgumentNullException(nameof(attendanceReprocess));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
@@ -157,7 +160,13 @@ public sealed class OccupationalMedicalSyncService : IOccupationalMedicalSyncSer
                     case "UPDATE":
                     case "REAPPROVE":
                     case "REVOKE":
-                        if (write) await _repository.UpdateLinkedPermissionAsync(link!.LinkId, link.PermissionId, data!, ct);
+                        if (write)
+                        {
+                            await _repository.UpdateLinkedPermissionAsync(link!.LinkId, link.PermissionId, data!, ct);
+                            // Si el origen cambió las fechas, los días del rango anterior que quedan fuera deben recalcularse (el marcador solo ve el rango nuevo).
+                            if (item.Decision == "UPDATE" && (link.StartDate.Date != data!.StartDate.Date || link.EndDate.Date != data.EndDate.Date))
+                                await _attendanceReprocess.ReprocessRangeAsync(link.EmployeeId, link.StartDate.Date, link.EndDate.Date, "Permiso médico: rango anterior", ct);
+                        }
                         if (item.Decision == "UPDATE") result.Updated++;
                         else if (item.Decision == "REAPPROVE") result.Reapproved++;
                         else result.Revoked++;

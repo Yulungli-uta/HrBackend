@@ -30,6 +30,7 @@ public class VacationsService : Service<Vacations, int>, IVacationsService
     private readonly ILogger<VacationsService> _logger;
 
     private readonly IAppClock _clock;
+    private readonly IAttendanceReprocessService _attendanceReprocess;
 
     public VacationsService(
         IVacationsRepository repo,
@@ -42,9 +43,11 @@ public class VacationsService : Service<Vacations, int>, IVacationsService
         IGuardMembershipRepository guardMembership,
         GuardVacationFlowContext guardFlow,
         ILogger<VacationsService> logger,
-        IAppClock clock) : base(repo)
+        IAppClock clock,
+        IAttendanceReprocessService attendanceReprocess) : base(repo)
     {
         _clock = clock;
+        _attendanceReprocess = attendanceReprocess ?? throw new ArgumentNullException(nameof(attendanceReprocess));
         _repository = repo ?? throw new ArgumentNullException(nameof(repo));
         _paramRepo = paramRepo ?? throw new ArgumentNullException(nameof(paramRepo));
         _balanceAdjustment = balanceAdjustment ?? throw new ArgumentNullException(nameof(balanceAdjustment));
@@ -291,6 +294,12 @@ public class VacationsService : Service<Vacations, int>, IVacationsService
         string oldStatus = "";
         string newStatus = "";
 
+        // Rango anterior de la vacación (solo si tenía efecto en asistencia y las fechas cambiaron): sus días que queden fuera del rango nuevo
+        // deben recalcularse. El marcador de pendientes solo mira el rango vigente, por eso se recalcula aparte (2026-12-01).
+        int previousEmployeeId = 0;
+        DateTime previousStart = default, previousEnd = default;
+        var previousRangeNeedsReprocess = false;
+
         await strategy.ExecuteAsync(async () =>
         {
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
@@ -301,6 +310,13 @@ public class VacationsService : Service<Vacations, int>, IVacationsService
 
             oldStatus = NormalizeStatus(current.Status);
             newStatus = NormalizeStatus(entity.Status);
+
+            previousEmployeeId = current.EmployeeId;
+            previousStart = current.StartDate.ToDateTime(TimeOnly.MinValue);
+            previousEnd = current.EndDate.ToDateTime(TimeOnly.MinValue);
+            previousRangeNeedsReprocess = !current.IsDeleted
+                && oldStatus is "PLANNED" or "APPROVED" or "INPROGRESS" or "COMPLETED"
+                && (current.StartDate != entity.StartDate || current.EndDate != entity.EndDate);
 
             // Hueco cerrado 2026-07-22: si cambian fechas/días SIN pasar por una transición
             // de estado que ya recalcula la reserva (A/B abajo), la reserva original queda
@@ -466,6 +482,20 @@ public class VacationsService : Service<Vacations, int>, IVacationsService
                 traceId, id
             );
         });
+
+        // Asistencia: los días del rango anterior que ya no pertenecen a la vacación se recalculan (el rango nuevo lo toma el marcador).
+        if (previousRangeNeedsReprocess)
+        {
+            try
+            {
+                await _attendanceReprocess.ReprocessRangeAsync(previousEmployeeId, previousStart, previousEnd, "Vacación editada: rango anterior", ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // La edición ya quedó guardada: si el reproceso inmediato falla, la conciliación mensual lo reporta.
+                _logger.LogWarning(ex, "No se pudo reprocesar el rango anterior de la vacación {VacationId}.", id);
+            }
+        }
 
         // CORREO: fuera de la transacción y solo si cambió el estado
         if (updated is not null && !string.Equals(oldStatus, newStatus, StringComparison.OrdinalIgnoreCase))
