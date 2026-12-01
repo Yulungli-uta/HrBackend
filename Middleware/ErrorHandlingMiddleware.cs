@@ -21,6 +21,15 @@ public class ErrorHandlingMiddleware
 
     private async Task HandleAsync(HttpContext ctx, Exception ex)
     {
+        // El cliente cerró o recargó la página y abortó la petición: nadie espera respuesta, así que no es un error del servidor.
+        // Se registra en nivel informativo, sin pila, y se termina sin escribir respuesta (antes salía como 500 y ERR).
+        if (ex is OperationCanceledException && ctx.RequestAborted.IsCancellationRequested)
+        {
+            _logger.LogInformation("Solicitud cancelada por el cliente en {Method} {Path}. TraceId={TraceId}",
+                ctx.Request?.Method, ctx.Request?.Path.Value, ctx.TraceIdentifier);
+            return;
+        }
+
         // Timeout de comando SQL: SqlException -2, o cancelación de EF sin que el cliente haya abortado la petición (el timeout llega como TaskCanceledException).
         var isSqlTimeout = ex is SqlException { Number: -2 }
             || (ex is OperationCanceledException && !ctx.RequestAborted.IsCancellationRequested);
