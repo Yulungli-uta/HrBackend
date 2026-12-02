@@ -89,7 +89,8 @@ BEGIN TRY
     WHERE s.Dias IS NULL AND s.HoraIng IS NOT NULL AND s.HoraSal IS NOT NULL;
     SELECT DISTINCT EmployeeID, StartDT, EndDT, Mins INTO #hr FROM #hr0 WHERE EndDT > StartDT AND Mins BETWEEN 1 AND @workMin - 1;
     DECLARE @hrInvalid INT = (SELECT COUNT(*) FROM #hr0) - (SELECT COUNT(*) FROM (SELECT DISTINCT EmployeeID, StartDT, EndDT, Mins FROM #hr0 WHERE EndDT > StartDT AND Mins BETWEEN 1 AND @workMin - 1) z);
-    DELETE h FROM #hr h WHERE EXISTS (SELECT 1 FROM HR.tbl_Permissions p WHERE p.EmployeeID = h.EmployeeID AND p.StartDate = h.StartDT AND p.EndDate = h.EndDT);
+    -- ya existe (mismo horario) o solapa en horario con un permiso vigente/pendiente del mismo empleado: no se carga (evita duplicar con permisos nativos o con otro fin)
+    DELETE h FROM #hr h WHERE EXISTS (SELECT 1 FROM HR.tbl_Permissions p WHERE p.EmployeeID = h.EmployeeID AND p.Status IN ('Approved','Pending') AND p.StartDate < h.EndDT AND p.EndDate > h.StartDT);
     DECLARE @hrNew INT = (SELECT COUNT(*) FROM #hr);
 
     -- 5) informe antes de insertar

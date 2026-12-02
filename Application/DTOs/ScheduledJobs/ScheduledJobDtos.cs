@@ -52,6 +52,8 @@ public sealed class ScheduledJobUpdateDto
     /// <summary>Cron Quartz; vacío o nulo = solo manual.</summary>
     public string? CronExpression { get; set; }
     public bool IsEnabled { get; set; }
+    /// <summary>Modo de la tarea (ON escribe / OFF solo informa). Nulo = no cambia; solo aplica a tareas con parámetro de modo.</summary>
+    public string? Mode { get; set; }
     public string? Observations { get; set; }
     public bool NotifyOnFailure { get; set; }
     public int NotifyAfterFailures { get; set; } = 1;

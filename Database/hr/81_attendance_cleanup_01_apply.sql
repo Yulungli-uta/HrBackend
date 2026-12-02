@@ -8,7 +8,8 @@
      B) CORRIGE AbsentMinutes = 0 donde RequiredMinutes = 0 (ausencia sin nada requerido: fin de semana/feriado trabajado). No borra nada.
    Orden obligatorio: 1) migrar las picadas del biométrico (82), 2) paso 0 (respaldo), 3) este script. Sin las picadas al día, un inactivo con actividad real
    quedaría sin picadas "posteriores" y el criterio A no sería confiable: por eso el script exige -v MinPunchDate (última fecha esperada de picadas del biométrico).
-   Uso (sqlcmd -I):  -v Commit=0|1  -v MinPunchDate=2026-11-25  -v ExpectedDelete=<n|-1>  -v ExpectedFix=<n|-1>  -v SkipPunchGuard=0|1
+   Uso (sqlcmd -I):  -v Commit=0|1  -v MinPunchDate=2026-11-25  -v ExpectedDelete=<n|-1>  -v ExpectedFix=<n|-1>  -v SkipPunchGuard=0|1  -v ExcludeEmployees=<ids separados por coma|0>
+     ExcludeEmployees: EmployeeID que NO se limpian (p. ej. inactivos con contrato vigente posterior a su última picada, a validar con RRHH). 0 = ninguno.
      ExpectedDelete/ExpectedFix: las cifras que dio el paso 0 (si no coinciden se aborta); -1 = no comprobar (solo simulación).
      SkipPunchGuard=1: omite la exigencia de picadas al día (SOLO para simular).
    ===================================================================== */
@@ -40,7 +41,8 @@ BEGIN TRY
       AND c.TotalWorkedMinutes = 0 AND c.PermissionMinutes = 0 AND c.VacationMinutes = 0 AND c.JustificationMinutes = 0 AND c.RecoveredMinutes = 0
       AND c.MedicalLeaveMinutes = 0 AND c.OvertimeMinutes = 0
       AND c.HasManualAdjustment = 0 AND c.HasPermission = 0 AND c.HasVacation = 0 AND c.HasJustification = 0 AND c.HasMedicalLeave = 0
-      AND c.CalculationSource = N'System' AND c.GuardShiftPlanningID IS NULL;
+      AND c.CalculationSource = N'System' AND c.GuardShiftPlanningID IS NULL
+      AND c.EmployeeID NOT IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT('$(ExcludeEmployees)', ','));
 
     INSERT #fix (CalculationID, OldAbsent)
     SELECT c.CalculationID, c.AbsentMinutes
@@ -78,7 +80,8 @@ BEGIN TRY
         WHERE e.IsActive = 0 AND NOT EXISTS (SELECT 1 FROM HR.tbl_AttendancePunches p WHERE p.EmployeeID = c.EmployeeID AND p.PunchTime >= CAST(c.WorkDate AS DATETIME2))
           AND c.TotalWorkedMinutes = 0 AND c.PermissionMinutes = 0 AND c.VacationMinutes = 0 AND c.JustificationMinutes = 0 AND c.RecoveredMinutes = 0
           AND c.MedicalLeaveMinutes = 0 AND c.OvertimeMinutes = 0 AND c.HasManualAdjustment = 0 AND c.HasPermission = 0 AND c.HasVacation = 0
-          AND c.HasJustification = 0 AND c.HasMedicalLeave = 0 AND c.CalculationSource = N'System' AND c.GuardShiftPlanningID IS NULL);
+          AND c.HasJustification = 0 AND c.HasMedicalLeave = 0 AND c.CalculationSource = N'System' AND c.GuardShiftPlanningID IS NULL
+          AND c.EmployeeID NOT IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT('$(ExcludeEmployees)', ',')));
     DECLARE @remainingB INT = (SELECT COUNT(*) FROM HR.tbl_AttendanceCalculations WHERE RequiredMinutes = 0 AND AbsentMinutes > 0 AND HasManualAdjustment = 0 AND CalculationSource = N'System');
 
     DECLARE @checks TABLE (n INT IDENTITY(1,1), prueba NVARCHAR(170), ok BIT, detalle NVARCHAR(200));

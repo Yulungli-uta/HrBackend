@@ -7,17 +7,17 @@ namespace WsUtaSystem.Infrastructure.DependencyInjection;
 
 /// <summary>
 /// Configuración de Quartz.NET para jobs automáticos.
-/// Los jobs solo se registran si Quartz:EnableJobs = true en la configuración,
-/// lo que previene que instancias locales de desarrollo disparen jobs de producción.
+/// Quartz siempre se registra, así toda tarea se puede ejecutar a mano desde la pantalla en cualquier entorno. Quartz:EnableJobs = true solo decide
+/// si además corren por horario: con false (desarrollo) no se crea ningún disparador ni se sincroniza el horario, y nada corre solo.
+/// Cada tarea se protege por sí misma (procesa solo lo pendiente, sin duplicar) y por un candado entre servidores (JobLockTriggerListener).
 /// </summary>
 public static class QuartzConfiguration
 {
     public static IServiceCollection AddQuartzJobs(this IServiceCollection services, IConfiguration configuration)
     {
-        var enableJobs = configuration.GetValue<bool>("Quartz:EnableJobs");
+        var automatic = configuration.GetValue<bool>("Quartz:EnableJobs");
 
-        if (!enableJobs)
-            return services;
+        services.AddSingleton<WsUtaSystem.Application.Interfaces.Services.IJobDistributedLock, WsUtaSystem.Infrastructure.Services.SqlJobDistributedLock>();
 
         services.AddQuartz(q =>
         {
@@ -25,6 +25,10 @@ public static class QuartzConfiguration
 
             // Resumen de la última ejecución y aviso por correo para todas las tareas (sin tocar cada clase de trabajo).
             q.AddJobListener<ScheduledJobRunListener>();
+
+            // Candado entre servidores: una misma tarea no corre a la vez en dos instancias (programada o manual).
+            q.AddTriggerListener<JobLockTriggerListener>();
+            q.AddJobListener<JobLockReleaseListener>();
 
             var timeZone = configuration["Time:ZoneId"] ?? "America/Guayaquil";
 
@@ -40,8 +44,8 @@ public static class QuartzConfiguration
             // Si en algún momento se reactiva SQL Server Agent, volver a comentar este
             // bloque para evitar doble ejecución.
             var dailyAttendanceKey = new JobKey("DailyAttendanceCalculationJob");
-            q.AddJob<DailyAttendanceCalculationJob>(opts => opts.WithIdentity(dailyAttendanceKey));
-            q.AddTrigger(opts => opts
+            q.AddJob<DailyAttendanceCalculationJob>(opts => opts.StoreDurably().WithIdentity(dailyAttendanceKey));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(dailyAttendanceKey)
                 .WithIdentity("DailyAttendanceCalculationTrigger")
                 .WithCronSchedule("0 0 7 * * ?", x => x
@@ -51,8 +55,8 @@ public static class QuartzConfiguration
 
             // 2. Contratos vencidos - diariamente a las 2:00 AM
             var contractExpirationKey = new JobKey("DailyContractExpirationJob");
-            q.AddJob<DailyContractExpirationJob>(opts => opts.WithIdentity(contractExpirationKey));
-            q.AddTrigger(opts => opts
+            q.AddJob<DailyContractExpirationJob>(opts => opts.StoreDurably().WithIdentity(contractExpirationKey));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(contractExpirationKey)
                 .WithIdentity("DailyContractExpirationTrigger")
                 .WithCronSchedule("0 0 2 * * ?", x => x
@@ -88,8 +92,8 @@ public static class QuartzConfiguration
 
             // 4. Acreditacion de vacaciones - Día 1 del mes a las 00:30
             var accrueVacation = new JobKey("MonthlyAccrueVacationBalanceJob");
-            q.AddJob<DailyAccrueVacationBalance>(opts => opts.WithIdentity(accrueVacation));
-            q.AddTrigger(opts => opts
+            q.AddJob<DailyAccrueVacationBalance>(opts => opts.StoreDurably().WithIdentity(accrueVacation));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(accrueVacation)
                 .WithIdentity("MonthlyAccrueVacationBalanceTrigger")
                 .WithCronSchedule("0 30 0 1 * ?", x => x
@@ -101,8 +105,8 @@ public static class QuartzConfiguration
             // Corre antes del cálculo de asistencia (7:00 AM) para que el cruce de
             // asistencia del día ya vea los planes recién puestos En Ejecución.
             var massVacationTransitionKey = new JobKey("DailyMassVacationPlanTransitionJob");
-            q.AddJob<DailyMassVacationPlanTransitionJob>(opts => opts.WithIdentity(massVacationTransitionKey));
-            q.AddTrigger(opts => opts
+            q.AddJob<DailyMassVacationPlanTransitionJob>(opts => opts.StoreDurably().WithIdentity(massVacationTransitionKey));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(massVacationTransitionKey)
                 .WithIdentity("DailyMassVacationPlanTransitionTrigger")
                 .WithCronSchedule("0 0 1 * * ?", x => x
@@ -114,8 +118,8 @@ public static class QuartzConfiguration
             // Con ATT_REPROCESS_MODE = OFF (valor inicial) solo informa los pendientes; con ON reprocesa solo el empleado y
             // las fechas afectadas, bajo el candado único de asistencia (no choca con el cruce de las 07:00).
             var attendanceReprocessKey = new JobKey("AttendanceReprocessJob");
-            q.AddJob<AttendanceReprocessJob>(opts => opts.WithIdentity(attendanceReprocessKey));
-            q.AddTrigger(opts => opts
+            q.AddJob<AttendanceReprocessJob>(opts => opts.StoreDurably().WithIdentity(attendanceReprocessKey));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(attendanceReprocessKey)
                 .WithIdentity("AttendanceReprocessTrigger")
                 .WithCronSchedule("0 0/5 * * * ?", x => x
@@ -140,8 +144,8 @@ public static class QuartzConfiguration
 
             // Conciliación mensual de asistencia (día 1, 03:00): solo informe, no corrige.
             var attendanceReconcileKey = new JobKey("AttendanceReconciliationJob");
-            q.AddJob<AttendanceReconciliationJob>(opts => opts.WithIdentity(attendanceReconcileKey));
-            q.AddTrigger(opts => opts
+            q.AddJob<AttendanceReconciliationJob>(opts => opts.StoreDurably().WithIdentity(attendanceReconcileKey));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(attendanceReconcileKey)
                 .WithIdentity("AttendanceReconciliationTrigger")
                 .WithCronSchedule("0 0 3 1 * ?", x => x
@@ -151,8 +155,8 @@ public static class QuartzConfiguration
 
             // Sincronización del médico ocupacional: minutos 15 y 45 de 06:00 a 19:59. Con OCC_MED_SYNC_MODE <> ON solo informa (modo sombra).
             var occMedKey = new JobKey("OccupationalMedicalSyncJob");
-            q.AddJob<OccupationalMedicalSyncJob>(opts => opts.WithIdentity(occMedKey));
-            q.AddTrigger(opts => opts
+            q.AddJob<OccupationalMedicalSyncJob>(opts => opts.StoreDurably().WithIdentity(occMedKey));
+            AddTriggerIfAutomatic(q, automatic, opts => opts
                 .ForJob(occMedKey)
                 .WithIdentity("OccupationalMedicalSyncTrigger")
                 .WithCronSchedule("0 15,45 6-19 * * ?", x => x
@@ -164,8 +168,16 @@ public static class QuartzConfiguration
         services.AddQuartzHostedService(q => q.WaitForJobsToComplete = true);
 
         // Alinea el programador con HR.tbl_ScheduledJobs cada minuto (cron y activa/inactiva editables en caliente).
-        services.AddHostedService<ScheduledJobsSyncService>();
+        if (automatic)
+            services.AddHostedService<ScheduledJobsSyncService>();
 
         return services;
+    }
+
+    /// <summary>Registra el disparador por horario solo cuando las tareas automáticas están habilitadas (Quartz:EnableJobs = true).</summary>
+    private static void AddTriggerIfAutomatic(IServiceCollectionQuartzConfigurator q, bool automatic, Action<ITriggerConfigurator> configure)
+    {
+        if (automatic)
+            q.AddTrigger(configure);
     }
 }

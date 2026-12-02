@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using Quartz;
+using WsUtaSystem.Application.DTOs.LegacySync;
 using WsUtaSystem.Application.DTOs.ScheduledJobs;
 using WsUtaSystem.Application.Interfaces.Services;
 using WsUtaSystem.Application.Interfaces.Services.Academic;
@@ -24,11 +25,13 @@ public class ScheduledJobsController : ControllerBase
     private readonly IAttendanceReprocessService _attendanceReprocess;
     private readonly IOccupationalMedicalSyncService _occMedSync;
     private readonly IScheduledJobsCatalogService _catalog;
+    private readonly ILegacySyncService _legacySync;
 
     public ScheduledJobsController(
         IAttendanceReprocessService attendanceReprocess,
         IOccupationalMedicalSyncService occMedSync,
         IScheduledJobsCatalogService catalog,
+        ILegacySyncService legacySync,
         IContractExpirationService contractExpiration,
         IStudentEnrollmentSyncService studentSync,
         IEmployeeProvisioningClient provisioningClient,
@@ -45,6 +48,7 @@ public class ScheduledJobsController : ControllerBase
         _attendanceReprocess = attendanceReprocess ?? throw new ArgumentNullException(nameof(attendanceReprocess));
         _occMedSync          = occMedSync          ?? throw new ArgumentNullException(nameof(occMedSync));
         _catalog             = catalog             ?? throw new ArgumentNullException(nameof(catalog));
+        _legacySync          = legacySync          ?? throw new ArgumentNullException(nameof(legacySync));
     }
 
     /// <summary>Catálogo de tareas programadas: configuración, modo, próxima y última ejecución, y si se pueden ejecutar manualmente.</summary>
@@ -104,15 +108,48 @@ public class ScheduledJobsController : ControllerBase
     }
 
     /// <summary>
-    /// Ejecuta una pasada de la sincronización del médico ocupacional. Con OCC_MED_SYNC_MODE distinto de ON (modo sombra) no escribe
-    /// nada y devuelve lo que haría con el impacto en ausencias; con ON crea/actualiza los permisos vinculados.
+    /// Ejecuta una pasada de la sincronización del médico ocupacional. En manual decide quien pulsa (SimulateOnly: no escribe nada y
+    /// devuelve lo que haría); el modo guardado (OCC_MED_SYNC_MODE) solo gobierna la tarea automática.
     /// </summary>
     [HttpPost("occupational-medical-sync/run")]
     [RequirePermission("SCHEDULED_JOBS.MANAGE")]
-    public async Task<IActionResult> RunOccupationalMedicalSync(CancellationToken ct)
+    public async Task<IActionResult> RunOccupationalMedicalSync([FromBody] WsUtaSystem.Application.DTOs.OccupationalMedical.OccMedRunRequestDto? request, CancellationToken ct)
     {
         _logger.LogInformation("Ejecución manual de la sincronización médico ocupacional. Usuario={User}", User.Identity?.Name ?? "desconocido");
-        return Ok(await _occMedSync.RunAsync(ct));
+        request ??= new WsUtaSystem.Application.DTOs.OccupationalMedical.OccMedRunRequestDto();
+        request.Manual = true;
+        var result = await _occMedSync.RunAsync(request, ct);
+        return Ok(new { result.Mode, result.FromDate, result.ToDate, result.Aborted, result.AbortReason, result.SourceRows, result.Created, result.Updated, result.Reapproved, result.Revoked, result.Unchanged, result.Review, result.Failed, result.RecordsAffected, result.Text, result.Items });
+    }
+
+    /// <summary>
+    /// Ejecuta una pasada de la sincronización de picadas con el biométrico legado sin pasar por Quartz (sirve también donde los trabajos
+    /// están apagados). En manual decide quien pulsa (SimulateOnly): el modo guardado (LEGACY_PUNCH_SYNC_MODE) solo gobierna la tarea automática.
+    /// </summary>
+    [HttpPost("legacy-sync/punches/run")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<IActionResult> RunLegacyPunchSync([FromBody] LegacySyncRunRequestDto? request, CancellationToken ct)
+    {
+        _logger.LogInformation("Ejecución manual de la sincronización de picadas del legado. Usuario={User}", User.Identity?.Name ?? "desconocido");
+        request ??= new LegacySyncRunRequestDto();
+        request.Manual = true;
+        var result = await _legacySync.SyncPunchesAsync(request, ct);
+        return Ok(new { result.Mode, result.FromDate, result.ToDate, result.Summary, result.ReprocessedEmployees, result.ReprocessSkipped, result.ReprocessFailed, Text = result.ToString() });
+    }
+
+    /// <summary>
+    /// Ejecuta una pasada de la sincronización de permisos y vacaciones con el sistema legado sin pasar por Quartz. En manual decide
+    /// quien pulsa (SimulateOnly); el modo guardado (LEGACY_LEAVE_SYNC_MODE) solo gobierna la tarea automática.
+    /// </summary>
+    [HttpPost("legacy-sync/leaves/run")]
+    [RequirePermission("SCHEDULED_JOBS.MANAGE")]
+    public async Task<IActionResult> RunLegacyLeaveSync([FromBody] LegacySyncRunRequestDto? request, CancellationToken ct)
+    {
+        _logger.LogInformation("Ejecución manual de la sincronización de permisos del legado. Usuario={User}", User.Identity?.Name ?? "desconocido");
+        request ??= new LegacySyncRunRequestDto();
+        request.Manual = true;
+        var result = await _legacySync.SyncLeavesAsync(request, ct);
+        return Ok(new { result.Mode, result.FromDate, result.ToDate, result.Summary, Text = result.ToString() });
     }
 
     /// <summary>

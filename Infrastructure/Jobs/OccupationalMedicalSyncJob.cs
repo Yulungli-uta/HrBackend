@@ -28,7 +28,7 @@ public sealed class OccupationalMedicalSyncJob : BaseJob
     {
         var result = await _service.RunAsync(cancellationToken);
         _logger.LogInformation("OCC_MED_SYNC {Result}", result);
-        ResultSummary = result.ToString();
+        ResultSummary = result.Text;
         NoWorkDone = !result.Aborted && result.Failed == 0 && result.Items.Count == 0;
     }
 }

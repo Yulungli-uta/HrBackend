@@ -77,8 +77,33 @@ public sealed class OccMedSyncItemDto
     public int? AbsenceMinutesCovered { get; set; }
 }
 
+/// <summary>Rango y modo elegidos a mano para una pasada manual de la sincronización del médico ocupacional.</summary>
+public sealed class OccMedRunRequestDto
+{
+    /// <summary>Solo solicitudes cuyo período termina en o después de esta fecha (yyyy-MM-dd). Vacía = sin límite inferior.</summary>
+    public DateOnly? FromDate { get; set; }
+    /// <summary>Solo solicitudes cuyo período empieza en o antes de esta fecha. Vacía = sin límite superior.</summary>
+    public DateOnly? ToDate { get; set; }
+    /// <summary>true = solo simula aunque el modo esté en ON.</summary>
+    public bool SimulateOnly { get; set; }
+    /// <summary>Lo fija el servidor: ejecución manual, donde la elección Simular/Ejecutar no depende del modo guardado (que gobierna solo lo automático).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Manual { get; set; }
+}
+
 public sealed class OccMedSyncResultDto
 {
+    public DateTime? FromDate { get; set; }
+    public DateTime? ToDate { get; set; }
+    /// <summary>Permisos creados, actualizados, reaprobados o retirados realmente (0 en modo sombra).</summary>
+    public int RecordsAffected => Mode == "ON" ? Created + Updated + Reapproved + Revoked - Failed : 0;
+
+    /// <summary>Resumen legible con el número de registros creados/afectados (o que se crearían en modo sombra).</summary>
+    public string Text =>
+        $"Rango {(FromDate.HasValue ? FromDate.Value.ToString("yyyy-MM-dd") : "sin límite")}..{(ToDate.HasValue ? ToDate.Value.ToString("yyyy-MM-dd") : "sin límite")}. Modo {Mode}" +
+        (Aborted ? $" ABORTADA: {AbortReason}" : $": origen {SourceRows} solicitudes; {(Mode == "ON" ? "permisos creados" : "se crearían")} {Created}; {(Mode == "ON" ? "actualizados" : "se actualizarían")} {Updated}; " +
+            $"reaprobados {Reapproved}; retirados {Revoked}; sin cambio {Unchanged}; en revisión {Review}; fallidos {Failed}. Registros afectados: {RecordsAffected}");
+
     /// <summary>ON = escribe; OFF = modo sombra (solo informa lo que haría).</summary>
     public string Mode { get; set; } = "OFF";
     public bool Aborted { get; set; }

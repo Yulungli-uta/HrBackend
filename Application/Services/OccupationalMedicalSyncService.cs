@@ -89,16 +89,37 @@ public sealed class OccupationalMedicalSyncService : IOccupationalMedicalSyncSer
         return new OccMedListedPageDto { Total = listed.Count, Page = page, PageSize = pageSize, Items = items };
     }
 
-    public async Task<OccMedSyncResultDto> RunAsync(CancellationToken ct = default)
+    public async Task<OccMedSyncResultDto> RunAsync(OccMedRunRequestDto request, CancellationToken ct = default)
     {
-        var write = string.Equals((await ReadAsync(ModeParameter, ct))?.Trim(), "ON", StringComparison.OrdinalIgnoreCase);
+        request ??= new OccMedRunRequestDto();
+        if (request.FromDate is { } rf && request.ToDate is { } rt && rt < rf)
+            throw new ArgumentException("La fecha desde debe ser menor o igual a la fecha hasta.");
+        var write = !request.SimulateOnly
+            && (request.Manual || string.Equals((await ReadAsync(ModeParameter, ct))?.Trim(), "ON", StringComparison.OrdinalIgnoreCase));
         var typeId = int.TryParse(await ReadAsync(TypeParameter, ct), out var t) && t > 0 ? t : 8;
         var maxDays = int.TryParse(await ReadAsync(MaxDaysParameter, ct), out var md) && md > 0 ? md : 15;
         var maxRetro = int.TryParse(await ReadAsync(MaxRetroParameter, ct), out var mr) && mr > 0 ? mr : 30;
 
-        var result = new OccMedSyncResultDto { Mode = write ? "ON" : "OFF" };
+        var result = new OccMedSyncResultDto
+        {
+            Mode = write ? "ON" : "OFF",
+            FromDate = request.FromDate?.ToDateTime(TimeOnly.MinValue),
+            ToDate = request.ToDate?.ToDateTime(TimeOnly.MinValue)
+        };
         var source = await _repository.GetSourceRequestsAsync(ct);
         var links = (await _repository.GetLinksAsync(ct)).ToDictionary(l => l.ExternalRequestId);
+
+        // Con rango elegido a mano solo se tocan las solicitudes cuyo período se cruza con él, y el límite de antigüedad se amplía hasta la fecha inicial.
+        if (request.FromDate is not null || request.ToDate is not null)
+        {
+            var rangeFrom = request.FromDate?.ToDateTime(TimeOnly.MinValue) ?? DateTime.MinValue;
+            var rangeTo = request.ToDate?.ToDateTime(TimeOnly.MinValue) ?? DateTime.MaxValue;
+            source = source
+                .Where(s => s.StartAt.HasValue && s.EndAt.HasValue && s.EndAt.Value.Date >= rangeFrom && s.StartAt.Value.Date <= rangeTo)
+                .ToList();
+            if (request.FromDate is { } fd)
+                maxRetro = Math.Max(maxRetro, Math.Min(800, _clock.Today.DayNumber - fd.DayNumber + 1));
+        }
         result.SourceRows = source.Count;
 
         if (source.Count == 0 && links.Count > 0)

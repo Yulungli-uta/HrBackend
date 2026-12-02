@@ -2,7 +2,7 @@
    81_attendance_cleanup_00_export_backup.sql  (PASO 0 — solo lectura)
    Genera, como ARCHIVO, el script de reversión del 81: los datos de las filas que el 81 borrará (A) y los valores originales de AbsentMinutes que corregirá (B).
    No escribe nada en la BD. Uso (la salida es el script de reversión; sin tablas de respaldo en la BD):
-     sqlcmd -S <servidor> -d dbutasystem -C -I -h -1 -y 0 -W -i 81_attendance_cleanup_00_export_backup.sql -o <carpeta de respaldos>\81_attendance_cleanup_99_rollback_<fecha>.sql
+     sqlcmd -S <servidor> -d dbutasystem -C -I -h -1 -y 0 -W -v ExcludeEmployees=<ids separados por coma|0> -i 81_attendance_cleanup_00_export_backup.sql -o <carpeta de respaldos>\81_attendance_cleanup_99_rollback_<fecha>.sql
    La primera línea del archivo trae las cifras a pasar como ExpectedDelete / ExpectedFix al 81.
    ===================================================================== */
 SET NOCOUNT ON;
@@ -18,7 +18,8 @@ WHERE e.IsActive = 0
   AND c.TotalWorkedMinutes = 0 AND c.PermissionMinutes = 0 AND c.VacationMinutes = 0 AND c.JustificationMinutes = 0 AND c.RecoveredMinutes = 0
   AND c.MedicalLeaveMinutes = 0 AND c.OvertimeMinutes = 0
   AND c.HasManualAdjustment = 0 AND c.HasPermission = 0 AND c.HasVacation = 0 AND c.HasJustification = 0 AND c.HasMedicalLeave = 0
-  AND c.CalculationSource = N'System' AND c.GuardShiftPlanningID IS NULL;
+  AND c.CalculationSource = N'System' AND c.GuardShiftPlanningID IS NULL
+  AND c.EmployeeID NOT IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT('$(ExcludeEmployees)', ','));
 
 INSERT #fix (CalculationID, OldAbsent)
 SELECT c.CalculationID, c.AbsentMinutes

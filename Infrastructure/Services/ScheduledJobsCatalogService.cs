@@ -1,4 +1,5 @@
 ﻿using System.Net.Mail;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Quartz;
 using WsUtaSystem.Application.Common.Interfaces;
@@ -30,7 +31,7 @@ public sealed class ScheduledJobsCatalogService : IScheduledJobsCatalogService
         ["0 0 2 * * ?"] = "Todos los días 02:00",
     };
 
-    // Null cuando Quartz:EnableJobs = false: el programador no se registra en el contenedor y ninguna tarea figura registrada.
+    // El programador siempre existe (toda tarea se puede ejecutar a mano). Con Quartz:EnableJobs = false no se crean ni se alteran horarios: nada corre solo.
     private readonly ISchedulerFactory? _schedulerFactory;
     private readonly IScheduledJobsRepository _repository;
     private readonly IScheduledJobDefinitionProvider _definitions;
@@ -38,6 +39,7 @@ public sealed class ScheduledJobsCatalogService : IScheduledJobsCatalogService
     private readonly IAppClock _clock;
     private readonly ICurrentUserService _currentUser;
     private readonly ILogger<ScheduledJobsCatalogService> _logger;
+    private readonly bool _automaticSchedules;
 
     public ScheduledJobsCatalogService(
         IScheduledJobsRepository repository,
@@ -46,6 +48,7 @@ public sealed class ScheduledJobsCatalogService : IScheduledJobsCatalogService
         IAppClock clock,
         ICurrentUserService currentUser,
         ILogger<ScheduledJobsCatalogService> logger,
+        IConfiguration configuration,
         ISchedulerFactory? schedulerFactory = null)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
@@ -55,6 +58,7 @@ public sealed class ScheduledJobsCatalogService : IScheduledJobsCatalogService
         _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _schedulerFactory = schedulerFactory;
+        _automaticSchedules = (configuration ?? throw new ArgumentNullException(nameof(configuration))).GetValue<bool>("Quartz:EnableJobs");
     }
 
     public async Task<IReadOnlyList<ScheduledJobInfoDto>> GetJobsAsync(CancellationToken ct = default)
@@ -130,9 +134,28 @@ public sealed class ScheduledJobsCatalogService : IScheduledJobsCatalogService
             if (string.IsNullOrWhiteSpace(update.Reason)) throw new ArgumentException("Indique el motivo del cambio en una tarea crítica.");
         }
 
+        var newMode = string.IsNullOrWhiteSpace(update.Mode) ? null : update.Mode.Trim().ToUpperInvariant();
+        if (newMode is not null && newMode is not ("ON" or "OFF"))
+            throw new ArgumentException("El modo debe ser ON u OFF.");
+        if (newMode is not null && string.IsNullOrWhiteSpace(current.ModeParameter))
+            throw new ArgumentException("Esta tarea no tiene modo configurable.");
+
         update.CronExpression = cron;
         update.NotificationEmails = emails;
         var saved = await _repository.UpdateAsync(jobKey, update, _currentUser.EmployeeId, update.ConcurrencyStamp, ct);
+
+        if (newMode is not null)
+        {
+            // El modo vive en HR.tbl_Parameters (única fuente); la auditoría registra quién y cuándo lo cambió.
+            var parameter = (await _parameters.GetByNameAsync(current.ModeParameter!, ct)).FirstOrDefault(p => p.IsActive)
+                ?? throw new InvalidOperationException($"No existe el parámetro de modo {current.ModeParameter}.");
+            if (!string.Equals(parameter.Pvalues?.Trim(), newMode, StringComparison.OrdinalIgnoreCase))
+            {
+                parameter.Pvalues = newMode;
+                await _parameters.UpdateAsync(parameter.ParameterId, parameter, ct);
+                _logger.LogInformation("Modo de la tarea {Job} cambiado a {Mode}. Usuario={User}", jobKey, newMode, _currentUser.EmployeeId);
+            }
+        }
 
         var scheduler = _schedulerFactory is null ? null : await _schedulerFactory.GetScheduler(ct);
         await ApplyAsync(saved, scheduler, ct);
@@ -198,7 +221,7 @@ public sealed class ScheduledJobsCatalogService : IScheduledJobsCatalogService
     /// <summary>Alinea los triggers del trabajo con la fila: pausa si está inactiva o es solo manual; reprograma si cambió el cron.</summary>
     private async Task ApplyAsync(ScheduledJobRecord rec, IScheduler? scheduler, CancellationToken ct)
     {
-        if (scheduler is null) return;
+        if (scheduler is null || !_automaticSchedules) return;
         var key = new JobKey(rec.JobKey);
         if (!await scheduler.CheckExists(key, ct)) return;
 

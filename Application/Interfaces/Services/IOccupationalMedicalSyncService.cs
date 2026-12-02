@@ -8,7 +8,10 @@ public interface IOccupationalMedicalSyncService
     /// <summary>
     /// Ejecuta una pasada. Con OCC_MED_SYNC_MODE distinto de ON (modo sombra) no escribe nada: solo devuelve lo que haría y su impacto en ausencias.
     /// </summary>
-    Task<OccMedSyncResultDto> RunAsync(CancellationToken ct = default);
+    Task<OccMedSyncResultDto> RunAsync(CancellationToken ct = default) => RunAsync(new OccMedRunRequestDto(), ct);
+
+    /// <summary>Pasada manual con rango de fechas (solicitudes cuyo período se cruza con el rango) y opción de solo simular.</summary>
+    Task<OccMedSyncResultDto> RunAsync(OccMedRunRequestDto request, CancellationToken ct = default);
 
     /// <summary>true si el permiso nació de la sincronización y por tanto no se puede editar, aprobar, rechazar ni borrar a mano.</summary>
     Task<bool> IsLinkedPermissionAsync(int permissionId, CancellationToken ct = default);

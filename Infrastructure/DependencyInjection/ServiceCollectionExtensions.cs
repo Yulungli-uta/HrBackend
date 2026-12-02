@@ -920,6 +920,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IScheduledJobsCatalogService, WsUtaSystem.Infrastructure.Services.ScheduledJobsCatalogService>();
         services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IAttendanceReconciliationService, WsUtaSystem.Application.Services.AttendanceReconciliationService>();
         services.AddScoped<WsUtaSystem.Application.Interfaces.Services.IOccupationalMedicalSyncService, WsUtaSystem.Application.Services.OccupationalMedicalSyncService>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Repositories.ILegacySyncRepository, WsUtaSystem.Infrastructure.Repositories.LegacySyncRepository>();
+        services.AddScoped<WsUtaSystem.Application.Interfaces.Services.ILegacySyncService, WsUtaSystem.Application.Services.LegacySyncService>();
         services.AddScoped<IJustificationsService, JustificationsService>();
         services.AddScoped<IRecoveryService, RecoveryService>();
         services.AddScoped<IOvertimePriceService, OvertimePriceService>();
